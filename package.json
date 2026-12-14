@@ -1,0 +1,26 @@
+{
+  "name": "shareplus-backend",
+  "version": "1.0.0",
+  "description": "SharePlus is a web platform that connects MSMEs, startups, and professionals by matching underutilised resources with unmet operational needs. It enables multi-party resource pooling, structured agreements, and contribution tracking around shared business objectives. The is aim is capital optimization and resourse sharing.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vedashrighosh-glitch/SharePlus-backend.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/vedashrighosh-glitch/SharePlus-backend/issues"
+  },
+  "homepage": "https://github.com/vedashrighosh-glitch/SharePlus-backend#readme",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  }
+}
