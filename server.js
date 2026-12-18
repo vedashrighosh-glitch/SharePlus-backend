@@ -719,3 +719,51 @@ const PORT = process.env.PORT || 5001;
 app.listen(PORT, () => {
     console.log(`SharePlus server running on port ${PORT}`);
 });
+// MEMBER 1: Update Existing Business Profile
+app.put("/api/business-profile", requireAuth, async (req, res) => {
+    try {
+        const { business_name, industry, city, area } = req.body;
+
+        if (!business_name || !business_name.trim()) {
+            return res.status(400).json({
+                message: "Business name is required."
+            });
+        }
+
+        const result = await pool.query(
+            `UPDATE businesses
+             SET business_name = $1,
+                 industry = $2,
+                 city = $3,
+                 area = $4
+             WHERE owner_user_id = $5
+             RETURNING *`,
+            [
+                business_name.trim(),
+                industry || null,
+                city || "Bengaluru",
+                area || null,
+                req.session.user.id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: "Business profile not found."
+            });
+        }
+
+        res.json({
+            message: "Business profile updated successfully!",
+            business: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error("Business profile update error:", error.message);
+        res.status(500).json({
+            message: "Business profile update failed."
+        });
+    }
+});
+
+
