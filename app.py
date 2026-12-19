@@ -2,11 +2,12 @@ from flask import Flask, jsonify, request
 from flask_sqlalchemy import SQLAlchemy
 from dotenv import load_dotenv
 import os
+from flask_cors import CORS
 
 load_dotenv()
 
 app = Flask(__name__)
-
+CORS(app)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL").replace("postgresql://", "postgresql+psycopg2://", 1)
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
@@ -88,6 +89,24 @@ def add_requirement():
         db.session.rollback()
         return jsonify({"message": str(e)}), 500
 
+@app.route("/resources", methods=["GET"])
+def get_resources():
+    try:
+        result = db.session.execute(
+            db.text("SELECT * FROM resources ORDER BY id DESC")
+        )
+
+        resources = [dict(row) for row in result.mappings().all()]
+
+        return jsonify({
+            "resources": resources
+        })
+
+    except Exception as e:
+        return jsonify({
+            "message": "Failed to fetch resources",
+            "error": str(e)
+        }), 500
 @app.route("/resources", methods=["POST"])
 def add_resource():
     try:
@@ -235,6 +254,6 @@ def match_resources(requirement_id):
             "error": str(e)
         }), 500
 
-   
+
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
