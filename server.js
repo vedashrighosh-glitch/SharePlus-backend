@@ -10,7 +10,7 @@ require("dotenv").config();
 const app = express();
 
 app.use(express.json());
-// Allow frontend requests with login sessions
+
 app.use(cors({
     origin: true,
     credentials: true
@@ -55,8 +55,271 @@ app.get("/test-db", async (req, res) => {
     }
 });
 
+// ==========================================
+// MEMBER 3: BUSINESS AND RESOURCE APIs
+// ==========================================
 
-// MEMBER 1: User Registration
+// Get all registered businesses
+app.get("/businesses", async (req, res) => {
+    try {
+        const result = await pool.query(
+            "SELECT * FROM businesses"
+        );
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error("Fetch Businesses Error:", error);
+        res.status(500).json({
+            message: "Failed to fetch businesses"
+        });
+    }
+});
+
+// GET all resources
+app.get("/resources", async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT
+                resources.*,
+                businesses.business_name,
+                businesses.city
+            FROM resources
+            JOIN businesses
+            ON resources.business_id = businesses.id
+            ORDER BY resources.id DESC
+        `);
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to retrieve resources"
+        });
+    }
+});
+
+// GET a single resource by ID
+app.get("/resources/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        const result = await pool.query(
+            "SELECT * FROM resources WHERE id = $1",
+            [id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: "Resource not found"
+            });
+        }
+
+        res.json(result.rows[0]);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to retrieve resource"
+        });
+    }
+});
+
+// ==========================================
+// MEMBER 3: REQUIREMENT APIs
+// ==========================================
+
+// GET all requirements
+app.get("/requirements", async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT
+                requirements.*,
+                businesses.business_name,
+                businesses.city
+            FROM requirements
+            JOIN businesses
+            ON requirements.business_id = businesses.id
+            ORDER BY requirements.id DESC
+        `);
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to retrieve requirements"
+        });
+    }
+});
+
+// POST a new requirement
+app.post("/requirements", async (req, res) => {
+    try {
+        const {
+            business_id,
+            title,
+            category,
+            description,
+            quantity,
+            unit,
+            budget,
+            area
+        } = req.body;
+
+        if (!business_id || !title || !category) {
+            return res.status(400).json({
+                message: "Business ID, title and category are required"
+            });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO requirements
+            (business_id, title, category, description,
+             quantity, unit, budget, area)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            RETURNING *`,
+            [
+                business_id,
+                title,
+                category,
+                description || null,
+                quantity ?? null,
+                unit || null,
+                budget ?? null,
+                area || null
+            ]
+        );
+
+        res.status(201).json({
+            message: "Requirement added successfully!",
+            requirement: result.rows[0]
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to add requirement"
+        });
+    }
+});
+
+// ==========================================
+// MEMBER 3: DISTANCE-BASED SUPPLIER MATCHING
+// ==========================================
+
+app.get("/matches/:requirementId", async (req, res) => {
+    try {
+        const { requirementId } = req.params;
+
+        // Get requirement and buyer business location
+        const requirementResult = await pool.query(
+            `SELECT
+                r.*,
+                b.latitude AS buyer_latitude,
+                b.longitude AS buyer_longitude
+             FROM requirements r
+             JOIN businesses b ON r.business_id = b.id
+             WHERE r.id = $1`,
+            [requirementId]
+        );
+
+        if (requirementResult.rows.length === 0) {
+            return res.status(404).json({
+                message: "Requirement not found"
+            });
+        }
+
+        const requirement = requirementResult.rows[0];
+
+        // Check whether buyer coordinates are available
+        if (
+            requirement.buyer_latitude == null ||
+            requirement.buyer_longitude == null
+        ) {
+            return res.status(400).json({
+                message: "Buyer location coordinates are missing"
+            });
+        }
+
+        // Find matching resources within budget and rank by distance
+        const matchResult = await pool.query(
+            `SELECT
+                r.id AS resource_id,
+                r.title AS resource_title,
+                r.category,
+                r.quantity AS available_quantity,
+                r.unit,
+                r.price,
+                r.area,
+                b.id AS supplier_business_id,
+                b.business_name AS supplier_business,
+                b.city,
+
+                CASE
+                    WHEN b.latitude IS NOT NULL
+                     AND b.longitude IS NOT NULL
+                    THEN ROUND((
+                        6371 * ACOS(
+                            LEAST(1, GREATEST(-1,
+                                COS(RADIANS($1)) *
+                                COS(RADIANS(b.latitude)) *
+                                COS(RADIANS(b.longitude) - RADIANS($2)) +
+                                SIN(RADIANS($1)) *
+                                SIN(RADIANS(b.latitude))
+                            ))
+                        )
+                    )::numeric, 2)
+                    ELSE NULL
+                END AS distance_km
+
+            FROM resources r
+            JOIN businesses b ON r.business_id = b.id
+
+            WHERE LOWER(TRIM(r.category)) = LOWER(TRIM($3))
+              AND LOWER(TRIM(r.unit)) = LOWER(TRIM($4))
+              AND r.quantity >= $5
+              AND r.business_id <> $6
+              AND r.price IS NOT NULL
+              AND r.price <= $7
+
+            ORDER BY distance_km ASC NULLS LAST, r.price ASC`,
+
+            [
+                requirement.buyer_latitude,
+                requirement.buyer_longitude,
+                requirement.category,
+                requirement.unit,
+                requirement.quantity,
+                requirement.business_id,
+                requirement.budget
+            ]
+        );
+
+        res.json({
+            message: "Matching resources found successfully!",
+            requirement: requirement,
+            matching_criteria: {
+                category: requirement.category,
+                unit: requirement.unit,
+                minimum_quantity: requirement.quantity,
+                maximum_price_per_unit: requirement.budget,
+                ranking: "Nearest suppliers first"
+            },
+            total_matches: matchResult.rows.length,
+            matches: matchResult.rows
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Matching failed",
+            error: error.message
+        });
+    }
+});
+
+// ==========================================
+// MEMBER 1: USER AUTHENTICATION
+// ==========================================
+
+// User Registration
 app.post("/api/auth/register", async (req, res) => {
     try {
         const { full_name, username, email, phone, password } = req.body;
@@ -80,8 +343,13 @@ app.post("/api/auth/register", async (req, res) => {
              (full_name, username, email, phone, password_hash)
              VALUES ($1, $2, $3, $4, $5)
              RETURNING id, full_name, username, email, phone`,
-            [full_name.trim(), username.trim(), email.trim().toLowerCase(),
-             phone || null, password_hash]
+            [
+                full_name.trim(),
+                username.trim(),
+                email.trim().toLowerCase(),
+                phone || null,
+                password_hash
+            ]
         );
 
         req.session.user = result.rows[0];
@@ -105,8 +373,7 @@ app.post("/api/auth/register", async (req, res) => {
     }
 });
 
-
-// MEMBER 1: User Login
+// User Login
 app.post("/api/auth/login", async (req, res) => {
     try {
         const { identifier, password } = req.body;
@@ -133,6 +400,7 @@ app.post("/api/auth/login", async (req, res) => {
         }
 
         const user = result.rows[0];
+
         const validPassword = await bcrypt.compare(
             password,
             user.password_hash
@@ -165,8 +433,7 @@ app.post("/api/auth/login", async (req, res) => {
     }
 });
 
-
-// MEMBER 1: Check Current Login
+// Check Current Login
 app.get("/api/auth/me", (req, res) => {
     if (!req.session.user) {
         return res.status(401).json({
@@ -177,8 +444,7 @@ app.get("/api/auth/me", (req, res) => {
     res.json({ user: req.session.user });
 });
 
-
-// MEMBER 1: Logout
+// Logout
 app.post("/api/auth/logout", (req, res) => {
     req.session.destroy((error) => {
         if (error) {
@@ -195,7 +461,10 @@ app.post("/api/auth/logout", (req, res) => {
     });
 });
 
-// MEMBER 1: Protect routes that require login
+// ==========================================
+// MEMBER 1: AUTHENTICATION MIDDLEWARE
+// ==========================================
+
 function requireAuth(req, res, next) {
     if (!req.session.user) {
         return res.status(401).json({
@@ -206,7 +475,11 @@ function requireAuth(req, res, next) {
     next();
 }
 
-// MEMBER 1: View My Profile
+// ==========================================
+// MEMBER 1: USER PROFILE
+// ==========================================
+
+// View My Profile
 app.get("/api/profile", requireAuth, async (req, res) => {
     try {
         const result = await pool.query(
@@ -216,17 +489,22 @@ app.get("/api/profile", requireAuth, async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: "User not found." });
+            return res.status(404).json({
+                message: "User not found."
+            });
         }
 
         res.json({ user: result.rows[0] });
+
     } catch (error) {
         console.error("Profile error:", error.message);
-        res.status(500).json({ message: "Could not load profile." });
+        res.status(500).json({
+            message: "Could not load profile."
+        });
     }
 });
 
-// MEMBER 1: Update My Profile
+// Update My Profile
 app.put("/api/profile", requireAuth, async (req, res) => {
     try {
         const { full_name, username, phone } = req.body;
@@ -256,6 +534,7 @@ app.put("/api/profile", requireAuth, async (req, res) => {
             message: "Profile updated successfully!",
             user: result.rows[0]
         });
+
     } catch (error) {
         if (error.code === "23505") {
             return res.status(409).json({
@@ -264,11 +543,16 @@ app.put("/api/profile", requireAuth, async (req, res) => {
         }
 
         console.error("Profile update error:", error.message);
-        res.status(500).json({ message: "Profile update failed." });
+        res.status(500).json({
+            message: "Profile update failed."
+        });
     }
 });
 
-// MEMBER 1: View My Resources
+// ==========================================
+// MEMBER 1: VIEW MY RESOURCES
+// ==========================================
+
 app.get("/api/resources", requireAuth, async (req, res) => {
     try {
         const result = await pool.query(
@@ -283,6 +567,7 @@ app.get("/api/resources", requireAuth, async (req, res) => {
         res.json({
             resources: result.rows
         });
+
     } catch (error) {
         console.error("My resources error:", error.message);
         res.status(500).json({
@@ -291,12 +576,17 @@ app.get("/api/resources", requireAuth, async (req, res) => {
     }
 });
 
-// MEMBER 1: Add a Resource
+// Add a Resource through the logged-in user's business
 app.post("/api/resources", requireAuth, async (req, res) => {
     try {
         const {
-            title, category, description,
-            quantity, unit, price, area
+            title,
+            category,
+            description,
+            quantity,
+            unit,
+            price,
+            area
         } = req.body;
 
         if (!title || !title.trim()) {
@@ -340,6 +630,7 @@ app.post("/api/resources", requireAuth, async (req, res) => {
             message: "Resource added successfully!",
             resource: result.rows[0]
         });
+
     } catch (error) {
         console.error("Add resource error:", error.message);
         res.status(500).json({
@@ -348,12 +639,20 @@ app.post("/api/resources", requireAuth, async (req, res) => {
     }
 });
 
-// MEMBER 1: Edit My Resource
+// ==========================================
+// MEMBER 1: EDIT MY RESOURCE
+// ==========================================
+
 app.put("/api/resources/:id", requireAuth, async (req, res) => {
     try {
         const {
-            title, category, description,
-            quantity, unit, price, area
+            title,
+            category,
+            description,
+            quantity,
+            unit,
+            price,
+            area
         } = req.body;
 
         if (!title || !title.trim()) {
@@ -377,10 +676,15 @@ app.put("/api/resources/:id", requireAuth, async (req, res) => {
                AND r.id = $9
              RETURNING r.*`,
             [
-                title.trim(), category || null,
-                description || null, quantity ?? null,
-                unit || null, price ?? null, area || null,
-                req.session.user.id, req.params.id
+                title.trim(),
+                category || null,
+                description || null,
+                quantity ?? null,
+                unit || null,
+                price ?? null,
+                area || null,
+                req.session.user.id,
+                req.params.id
             ]
         );
 
@@ -394,6 +698,7 @@ app.put("/api/resources/:id", requireAuth, async (req, res) => {
             message: "Resource updated successfully!",
             resource: result.rows[0]
         });
+
     } catch (error) {
         console.error("Edit resource error:", error.message);
         res.status(500).json({
@@ -402,7 +707,10 @@ app.put("/api/resources/:id", requireAuth, async (req, res) => {
     }
 });
 
-// MEMBER 1: Delete My Resource
+// ==========================================
+// MEMBER 1: DELETE MY RESOURCE
+// ==========================================
+
 app.delete("/api/resources/:id", requireAuth, async (req, res) => {
     try {
         const result = await pool.query(
@@ -424,6 +732,7 @@ app.delete("/api/resources/:id", requireAuth, async (req, res) => {
         res.json({
             message: "Resource deleted successfully!"
         });
+
     } catch (error) {
         console.error("Delete resource error:", error.message);
         res.status(500).json({
@@ -432,7 +741,10 @@ app.delete("/api/resources/:id", requireAuth, async (req, res) => {
     }
 });
 
-// MEMBER 1: User Dashboard
+// ==========================================
+// MEMBER 1: USER DASHBOARD
+// ==========================================
+
 app.get("/api/dashboard", requireAuth, async (req, res) => {
     try {
         const result = await pool.query(
@@ -453,9 +765,14 @@ app.get("/api/dashboard", requireAuth, async (req, res) => {
         res.json({
             user: req.session.user,
             business: result.rows[0] || null,
-            total_resources: Number(result.rows[0]?.total_resources || 0),
-            active_resources: Number(result.rows[0]?.active_resources || 0)
+            total_resources: Number(
+                result.rows[0]?.total_resources || 0
+            ),
+            active_resources: Number(
+                result.rows[0]?.active_resources || 0
+            )
         });
+
     } catch (error) {
         console.error("Dashboard error:", error.message);
         res.status(500).json({
@@ -464,8 +781,11 @@ app.get("/api/dashboard", requireAuth, async (req, res) => {
     }
 });
 
+// ==========================================
+// MEMBER 1: BUSINESS PROFILE
+// ==========================================
 
-// MEMBER 1: View My Business Profile
+// View My Business Profile
 app.get("/api/business-profile", requireAuth, async (req, res) => {
     try {
         const result = await pool.query(
@@ -475,7 +795,10 @@ app.get("/api/business-profile", requireAuth, async (req, res) => {
             [req.session.user.id]
         );
 
-        res.json({ business: result.rows[0] || null });
+        res.json({
+            business: result.rows[0] || null
+        });
+
     } catch (error) {
         console.error("Business profile error:", error.message);
         res.status(500).json({
@@ -484,10 +807,15 @@ app.get("/api/business-profile", requireAuth, async (req, res) => {
     }
 });
 
-// MEMBER 1: Create Business Profile
+// Create Business Profile
 app.post("/api/business-profile", requireAuth, async (req, res) => {
     try {
-        const { business_name, industry, city, area } = req.body;
+        const {
+            business_name,
+            industry,
+            city,
+            area
+        } = req.body;
 
         if (!business_name || !business_name.trim()) {
             return res.status(400).json({
@@ -525,6 +853,7 @@ app.post("/api/business-profile", requireAuth, async (req, res) => {
             message: "Business profile created successfully!",
             business: result.rows[0]
         });
+
     } catch (error) {
         console.error("Business creation error:", error.message);
         res.status(500).json({
@@ -533,8 +862,62 @@ app.post("/api/business-profile", requireAuth, async (req, res) => {
     }
 });
 
+// Update Existing Business Profile
+app.put("/api/business-profile", requireAuth, async (req, res) => {
+    try {
+        const {
+            business_name,
+            industry,
+            city,
+            area
+        } = req.body;
 
-// Register a business
+        if (!business_name || !business_name.trim()) {
+            return res.status(400).json({
+                message: "Business name is required."
+            });
+        }
+
+        const result = await pool.query(
+            `UPDATE businesses
+             SET business_name = $1,
+                 industry = $2,
+                 city = $3,
+                 area = $4
+             WHERE owner_user_id = $5
+             RETURNING *`,
+            [
+                business_name.trim(),
+                industry || null,
+                city || "Bengaluru",
+                area || null,
+                req.session.user.id
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                message: "Business profile not found."
+            });
+        }
+
+        res.json({
+            message: "Business profile updated successfully!",
+            business: result.rows[0]
+        });
+
+    } catch (error) {
+        console.error("Business profile update error:", error.message);
+        res.status(500).json({
+            message: "Business profile update failed."
+        });
+    }
+});
+
+// ==========================================
+// MEMBER 3: REGISTER A BUSINESS
+// ==========================================
+
 app.post("/businesses", async (req, res) => {
     try {
         const {
@@ -545,6 +928,12 @@ app.post("/businesses", async (req, res) => {
             owner_user_id
         } = req.body;
 
+        if (!business_name || !business_name.trim()) {
+            return res.status(400).json({
+                message: "Business name is required"
+            });
+        }
+
         const result = await pool.query(
             `INSERT INTO businesses
             (owner_user_id, business_name, industry, city, area)
@@ -552,7 +941,7 @@ app.post("/businesses", async (req, res) => {
             RETURNING *`,
             [
                 owner_user_id || null,
-                business_name,
+                business_name.trim(),
                 industry || null,
                 city || "Bengaluru",
                 area || null
@@ -565,14 +954,18 @@ app.post("/businesses", async (req, res) => {
         });
 
     } catch (error) {
-        console.error(error);
+        console.error("Business registration error:", error);
+
         res.status(500).json({
             message: "Business registration failed"
         });
     }
 });
 
-// Add a new resource
+// ==========================================
+// MEMBER 3: ADD A RESOURCE
+// ==========================================
+
 app.post("/resources", async (req, res) => {
     try {
         const {
@@ -586,9 +979,9 @@ app.post("/resources", async (req, res) => {
             area
         } = req.body;
 
-        if (!title || !title.trim()) {
+        if (!business_id || !title || !title.trim() || !category) {
             return res.status(400).json({
-                message: "Resource title is required"
+                message: "Business ID, title and category are required"
             });
         }
 
@@ -599,14 +992,14 @@ app.post("/resources", async (req, res) => {
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *`,
             [
-                business_id ?? null,
+                business_id,
                 title.trim(),
-                category ?? null,
-                description ?? null,
+                category,
+                description || null,
                 quantity ?? null,
-                unit ?? null,
+                unit || null,
                 price ?? null,
-                area ?? null
+                area || null
             ]
         );
 
@@ -617,13 +1010,17 @@ app.post("/resources", async (req, res) => {
 
     } catch (error) {
         console.error("Resource creation error:", error);
+
         res.status(500).json({
             message: "Failed to add resource"
         });
     }
 });
 
-// Match resources from multiple suppliers
+// ==========================================
+// MEMBER 1: MULTIPLE SUPPLIER MATCHING
+// ==========================================
+
 app.get("/match/:requirement_id", async (req, res) => {
     try {
         const { requirement_id } = req.params;
@@ -708,62 +1105,19 @@ app.get("/match/:requirement_id", async (req, res) => {
 
     } catch (error) {
         console.error("Matching error:", error);
+
         res.status(500).json({
             message: "Matching failed"
         });
     }
 });
 
+// ==========================================
+// START SERVER
+// ==========================================
+
 const PORT = process.env.PORT || 5001;
 
 app.listen(PORT, () => {
     console.log(`SharePlus server running on port ${PORT}`);
 });
-// MEMBER 1: Update Existing Business Profile
-app.put("/api/business-profile", requireAuth, async (req, res) => {
-    try {
-        const { business_name, industry, city, area } = req.body;
-
-        if (!business_name || !business_name.trim()) {
-            return res.status(400).json({
-                message: "Business name is required."
-            });
-        }
-
-        const result = await pool.query(
-            `UPDATE businesses
-             SET business_name = $1,
-                 industry = $2,
-                 city = $3,
-                 area = $4
-             WHERE owner_user_id = $5
-             RETURNING *`,
-            [
-                business_name.trim(),
-                industry || null,
-                city || "Bengaluru",
-                area || null,
-                req.session.user.id
-            ]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: "Business profile not found."
-            });
-        }
-
-        res.json({
-            message: "Business profile updated successfully!",
-            business: result.rows[0]
-        });
-
-    } catch (error) {
-        console.error("Business profile update error:", error.message);
-        res.status(500).json({
-            message: "Business profile update failed."
-        });
-    }
-});
-
-
