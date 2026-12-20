@@ -21,8 +21,12 @@
   },
   "homepage": "https://github.com/vedashrighosh-glitch/SharePlus-backend#readme",
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "connect-pg-simple": "^10.0.0",
+    "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "express-session": "^1.19.0",
     "pg": "^8.23.1"
   }
 }
